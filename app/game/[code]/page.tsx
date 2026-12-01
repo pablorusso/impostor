@@ -703,8 +703,10 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
         alert(`Error al expulsar jugador: ${errorData.error}`);
         // Revert on failure
         setState(originalState);
+      } else {
+        // Replaces the optimistic state with the server's.
+        refresh();
       }
-      // On success, Pusher will trigger a full refresh anyway, which is fine.
     } catch (error) {
       console.error('Network error kicking player:', error);
       alert('Error de red al expulsar jugador');
