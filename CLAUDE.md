@@ -32,6 +32,8 @@ ADD_RANDOM_PLAYERS=true  # Dev only: auto-adds 3 bot players on game creation
 
 This is a Next.js 16 (App Router) multiplayer party game — an "Impostor" word game where most players share a secret word and one or more impostors try to blend in.
 
+Next.js 16 has breaking changes from earlier versions. The guides for the installed version are in `node_modules/next/dist/docs/`; read the relevant one before changing routing, caching or config.
+
 ### Security model
 
 - **A player is a session.** The server keeps a random token in an HttpOnly, SameSite=Lax cookie (`impostor_session`). The id other players see is a hash of that token (`lib/session.ts`), so knowing an id does not let anyone act as that player.
