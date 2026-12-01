@@ -2,6 +2,7 @@
 import { useState, useEffect } from 'react';
 import { Box, Button, Card, Typography, TextField, FormControlLabel, Checkbox, FormGroup, Stack } from '@mui/material';
 import { PlayerSession } from '../../lib/player-session';
+import { IMPOSTORS_MAX } from '../../lib/validation';
 import { useActiveGame } from '../hooks/useActiveGame';
 
 const CATEGORY_INFO = {
@@ -109,14 +110,14 @@ export default function NewGamePage() {
 
   const handleImpostorMinChange = (value: string) => {
     const parsed = Number(value);
-    const nextMin = Number.isFinite(parsed) ? Math.max(1, Math.floor(parsed)) : 1;
+    const nextMin = Number.isFinite(parsed) ? Math.min(IMPOSTORS_MAX, Math.max(1, Math.floor(parsed))) : 1;
     setImpostorMin(nextMin);
     setImpostorMax(prev => Math.max(prev, nextMin));
   };
 
   const handleImpostorMaxChange = (value: string) => {
     const parsed = Number(value);
-    const nextMax = Number.isFinite(parsed) ? Math.max(impostorMin, Math.floor(parsed)) : impostorMin;
+    const nextMax = Number.isFinite(parsed) ? Math.min(IMPOSTORS_MAX, Math.max(impostorMin, Math.floor(parsed))) : impostorMin;
     setImpostorMax(nextMax);
   };
 
@@ -229,7 +230,7 @@ export default function NewGamePage() {
                   type="number"
                   value={impostorMin}
                   onChange={(e) => handleImpostorMinChange(e.target.value)}
-                  inputProps={{ min: 1 }}
+                  inputProps={{ min: 1, max: IMPOSTORS_MAX }}
                   size="small"
                   sx={{ bgcolor: '#fff', borderRadius: 1, flex: 1 }}
                 />
@@ -238,7 +239,7 @@ export default function NewGamePage() {
                   type="number"
                   value={impostorMax}
                   onChange={(e) => handleImpostorMaxChange(e.target.value)}
-                  inputProps={{ min: impostorMin }}
+                  inputProps={{ min: impostorMin, max: IMPOSTORS_MAX }}
                   size="small"
                   sx={{ bgcolor: '#fff', borderRadius: 1, flex: 1 }}
                 />

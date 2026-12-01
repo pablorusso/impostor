@@ -7,6 +7,17 @@ import { Visibility, VisibilityOff, ContentCopy, Check } from '@mui/icons-materi
 import { CATEGORY_DISPLAY_INFO } from '../../../lib/words';
 import { PlayerSession } from '../../../lib/player-session';
 
+// How often the state is re-fetched while the tab is visible. With Pusher this only covers
+// lost events, so it can be slow; without Pusher it is the only source of updates.
+const FALLBACK_REFRESH_MS = process.env.NEXT_PUBLIC_PUSHER_KEY ? 15000 : 3000;
+// Long enough to outlast the countdown that hides the word when a round starts.
+const IMPOSTOR_NOTICE_MS = 6000;
+
+async function errorMessage(res: Response, fallback: string): Promise<string> {
+  const data = await res.json().catch(() => null);
+  return typeof data?.error === 'string' ? data.error : fallback;
+}
+
 function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /iPad|iPhone|iPod/.test(navigator.userAgent);
@@ -45,6 +56,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const wasMyTurnRef = useRef(false);
   // Delayed retries go through this ref because a callback cannot refer to itself.
   const refreshRef = useRef<() => Promise<void>>(async () => {});
+  // The round and found-impostor count of the previous render, to notice when it goes up.
+  const lastFoundRef = useRef<{ roundId?: string; count: number }>({ count: 0 });
 
   const handleCopy = useCallback(() => {
     const url = window.location.origin + window.location.pathname;
@@ -256,6 +269,17 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     refreshRef.current = refresh;
   }, [refresh]);
 
+  const showImpostorNotice = useCallback((text: string, tone: 'info' | 'success') => {
+    setImpostorNotice({ text, tone });
+    if (impostorNoticeTimeoutRef.current) {
+      window.clearTimeout(impostorNoticeTimeoutRef.current);
+    }
+    impostorNoticeTimeoutRef.current = window.setTimeout(() => {
+      setImpostorNotice(null);
+      impostorNoticeTimeoutRef.current = null;
+    }, IMPOSTOR_NOTICE_MS);
+  }, []);
+
   const join = useCallback(async (nameToUse: string) => {
     setJoining(true);
     setError(null);
@@ -356,21 +380,10 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     });
 
     const handleGameUpdate = (data: any) => {
-      if (data?.type === 'impostor-found') {
-        const allFound = data?.allFound === true;
-        setImpostorNotice({
-          text: allFound
-            ? 'Se encontraron todos los impostores. Comienza una nueva ronda.'
-            : 'Se encontro un impostor. Aun quedan impostores.',
-          tone: allFound ? 'success' : 'info'
-        });
-        if (impostorNoticeTimeoutRef.current) {
-          window.clearTimeout(impostorNoticeTimeoutRef.current);
-        }
-        impostorNoticeTimeoutRef.current = window.setTimeout(() => {
-          setImpostorNotice(null);
-          impostorNoticeTimeoutRef.current = null;
-        }, 4000);
+      // Finding the last impostor starts a new round, and a new round looks the same in the
+      // state whatever caused it. The event is the only place that says why.
+      if (data?.type === 'impostor-found' && data?.allFound === true) {
+        showImpostorNotice('Se encontraron todos los impostores. Comienza una nueva ronda.', 'success');
       }
       // The event only says that something changed. What this player may see comes from
       // the server.
@@ -385,13 +398,50 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
 
     return () => {
       channel.unbind('game-update', handleGameUpdate);
-      if (impostorNoticeTimeoutRef.current) {
-        window.clearTimeout(impostorNoticeTimeoutRef.current);
-        impostorNoticeTimeoutRef.current = null;
-      }
       PusherClient.disconnect();
     };
-  }, [code, playerId, refresh]);
+  }, [code, playerId, refresh, showImpostorNotice]);
+
+  // Pusher is the fast path, not the only one: an event sent while the phone sleeps or the
+  // socket reconnects is lost. The state is fetched again when the tab comes back, when the
+  // network returns, and on a timer while the tab is visible.
+  useEffect(() => {
+    if (!playerId) return;
+
+    const refreshIfVisible = () => {
+      // A refresh that lands in the middle of an action would briefly put back the state
+      // the action just changed on screen.
+      if (document.visibilityState === 'visible' && !isSubmittingRef.current) refresh();
+    };
+
+    document.addEventListener('visibilitychange', refreshIfVisible);
+    window.addEventListener('online', refreshIfVisible);
+    const id = setInterval(refreshIfVisible, FALLBACK_REFRESH_MS);
+
+    return () => {
+      document.removeEventListener('visibilitychange', refreshIfVisible);
+      window.removeEventListener('online', refreshIfVisible);
+      clearInterval(id);
+    };
+  }, [playerId, refresh]);
+
+  // A found impostor is announced from the state, so the announcement does not depend on
+  // receiving the event.
+  const roundId = state?.round?.id;
+  const foundImpostorCount = state?.round?.foundImpostorCount ?? 0;
+  useEffect(() => {
+    const last = lastFoundRef.current;
+    lastFoundRef.current = { roundId, count: foundImpostorCount };
+    if (roundId && last.roundId === roundId && foundImpostorCount > last.count) {
+      showImpostorNotice('Se encontró un impostor. Aún quedan impostores.', 'info');
+    }
+  }, [roundId, foundImpostorCount, showImpostorNotice]);
+
+  useEffect(() => {
+    return () => {
+      if (impostorNoticeTimeoutRef.current) window.clearTimeout(impostorNoticeTimeoutRef.current);
+    };
+  }, []);
 
   // Detectar nueva ronda e iniciar animación
   useEffect(() => {
@@ -444,35 +494,31 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     }
   }, [countdown, wordRevealing]);
 
-  async function startRound() {
+  // Starts the first round or the next one. On success the buttons stay disabled until the
+  // new round shows up in the state: the effect that detects a new round re-enables them.
+  async function requestRound(action: 'start' | 'next-round') {
     if (isSubmitting || isKicking) return;
     setIsSubmitting(true);
-    setSubmittingAction('start');
+    setSubmittingAction(action);
     try {
-      await fetch(`/api/game/${code}/start-round`, { method: 'POST' });
-      // On success, Pusher will trigger a refresh. The useEffect that detects 
-      // a new round will be responsible for setting isSubmitting to false.
+      const path = action === 'start' ? 'start-round' : 'next-round';
+      const res = await fetch(`/api/game/${code}/${path}`, { method: 'POST' });
+      if (!res.ok) throw new Error(await errorMessage(res, 'No se pudo iniciar la ronda'));
+      // Fetched here instead of waiting for the event, so the host's screen moves on even
+      // when the event is lost.
+      await refresh();
     } catch (error) {
-      console.error('Failed to start round:', error);
-      setIsSubmitting(false); // Reset on error
+      console.error('Failed to start the round:', error);
+      // A refused request never produces a new round, so nothing else would re-enable the
+      // buttons.
+      setIsSubmitting(false);
       setSubmittingAction(null);
-      refresh(); // Fetch true state on error
-    }
-  }
-  async function nextRound() {
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    setSubmittingAction('next-round');
-    try {
-      await fetch(`/api/game/${code}/next-round`, { method: 'POST' });
-      // On success, Pusher will trigger a refresh.
-    } catch (error) {
-      console.error('Failed to go to next round:', error);
-      setIsSubmitting(false); // Reset on error
-      setSubmittingAction(null);
+      alert(error instanceof Error ? error.message : 'No se pudo iniciar la ronda');
       refresh();
     }
   }
+  const startRound = () => requestRound('start');
+  const nextRound = () => requestRound('next-round');
   async function nextTurn() {
     if (!state || !state.isHost || !state.currentTurnPlayer || isSubmitting || isSubmittingRef.current) return;
 
@@ -532,9 +578,10 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
       if (!res.ok) {
         console.warn('[Optimistic] Next turn failed on server, reverting state.');
         setState(originalState); // Revert to pre-optimistic state on failure
+      } else {
+        // Replaces the optimistic state with the server's.
+        refresh();
       }
-      // On success, the Pusher event will arrive with the canonical state,
-      // overwriting the optimistic one.
     } catch (error) {
       console.error('Error during next turn:', error);
       setState(originalState); // Revert on network error
@@ -551,10 +598,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     setSubmittingAction('impostor-found');
     try {
       const res = await fetch(`/api/game/${code}/impostor-found`, { method: 'POST' });
-      if (!res.ok) {
-        console.warn('Failed to report impostor found');
-        refresh();
-      }
+      if (!res.ok) console.warn('Failed to report impostor found');
+      refresh();
     } catch (error) {
       console.error('Failed to report impostor found:', error);
       refresh();
@@ -1117,31 +1162,39 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
                 </Box>
               )}
 
+              {/* For every player, not only the host: the host is the one who pressed the
+                  button, the rest of the table is who needs to be told. */}
+              {impostorNotice && (
+                <Box
+                  sx={{
+                    mt: 2,
+                    mb: 1,
+                    p: 1.5,
+                    borderRadius: 2,
+                    border: '1px solid',
+                    borderColor: impostorNotice.tone === 'success' ? '#4caf50' : '#90caf9',
+                    bgcolor: impostorNotice.tone === 'success' ? '#e8f5e8' : '#e3f2fd',
+                    animation: 'fadeIn 0.5s ease-out',
+                    '@keyframes fadeIn': {
+                      '0%': { opacity: 0, transform: 'translateY(-10px)' },
+                      '100%': { opacity: 1, transform: 'translateY(0)' }
+                    }
+                  }}
+                >
+                  <Typography sx={{ color: impostorNotice.tone === 'success' ? '#2e7d32' : '#1565c0', fontSize: 14, textAlign: 'center', fontWeight: 'bold' }}>
+                    {impostorNotice.text}
+                  </Typography>
+                </Box>
+              )}
+              {isRoundActive && foundImpostorCount > 0 && (
+                <Typography sx={{ mt: 1, fontSize: 14, textAlign: 'center', color: '#1565c0' }}>
+                  Impostores encontrados en esta ronda: {foundImpostorCount}
+                </Typography>
+              )}
+
               {/* Next word button */}
               {state.isHost && isRoundActive && !wordRevealing && showControls && (
                 <>
-                  {impostorNotice && (
-                    <Box
-                      sx={{
-                        mt: 2,
-                        mb: 1,
-                        p: 1.5,
-                        borderRadius: 2,
-                        border: '1px solid',
-                        borderColor: impostorNotice.tone === 'success' ? '#4caf50' : '#90caf9',
-                        bgcolor: impostorNotice.tone === 'success' ? '#e8f5e8' : '#e3f2fd',
-                        animation: 'fadeIn 0.5s ease-out',
-                        '@keyframes fadeIn': {
-                          '0%': { opacity: 0, transform: 'translateY(-10px)' },
-                          '100%': { opacity: 1, transform: 'translateY(0)' }
-                        }
-                      }}
-                    >
-                      <Typography sx={{ color: impostorNotice.tone === 'success' ? '#2e7d32' : '#1565c0', fontSize: 14, textAlign: 'center', fontWeight: 'bold' }}>
-                        {impostorNotice.text}
-                      </Typography>
-                    </Box>
-                  )}
                   <Stack direction="row" spacing={1} sx={{ mt: 0.5, width: '100%' }}>
                     {showImpostorButton && (
                       <Button
