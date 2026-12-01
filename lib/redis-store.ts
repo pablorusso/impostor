@@ -163,9 +163,7 @@ const getStore = () => {
 
 // Claves para Redis/Memory
 const GAME_KEY = (code: string) => `game:${code}`;
-const GAME_LIST_KEY = 'games:active';
 const PUBLIC_GAMES_KEY = 'games:public';
-const PLAYER_KEY = (code: string, playerId: string) => `player:${code}:${playerId}`;
 const PLAYER_GAME_MAP_KEY = (playerId: string) => `player_game:${playerId}`;
 const DEFAULT_IMPOSTOR_MIN = 1;
 const DEFAULT_IMPOSTOR_MAX = 1;
@@ -622,20 +620,6 @@ export async function reportImpostorFound(code: string, playerId?: string): Prom
   return { ok: true, allFound: false };
 }
 
-export async function endRound(code: string): Promise<boolean> {
-  const store = getStore();
-  const game = await store.get(GAME_KEY(code.toUpperCase())) as Game | null;
-  if (!game || !game.currentRound) return false;
-
-  game.currentRound.endedAt = Date.now();
-
-  // Guardar
-  await store.set(GAME_KEY(code), game);
-  await refreshGameActivity(game, store);
-
-  return true;
-}
-
 export async function closeGame(code: string): Promise<boolean> {
   const store = getStore();
   const game = await store.get(GAME_KEY(code.toUpperCase())) as Game | null;
@@ -805,19 +789,4 @@ export async function getState(code: string, playerId?: string): Promise<PlayerS
     currentTurnPlayer,
     isMyTurn,
   };
-}
-
-// Función de mantenimiento que se puede llamar periódicamente
-export async function maintenance() {
-  if (!isRedisAvailable()) {
-    console.log('[DEV] Maintenance skipped (memory store)');
-    return;
-  }
-  
-  try {
-    // En Redis, los juegos se auto-eliminan por TTL
-    console.log('[REDIS] TTL-based cleanup active (1h inactivity)');
-  } catch (error) {
-    console.error('Error during maintenance:', error);
-  }
 }

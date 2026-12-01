@@ -2,11 +2,9 @@
 import { pusher } from './pusher';
 
 export type GameEventType =
-  | 'init'
   | 'player-join'
   | 'player-leave'
   | 'round-start'
-  | 'round-end'
   | 'round-next'
   | 'next-turn'
   | 'impostor-found'

@@ -4,7 +4,6 @@ import Pusher from 'pusher-js';
 import { PlayerState } from '../../../lib/types';
 import { Box, Button, Card, Typography, TextField, Chip, Stack, Divider, List, ListItem, ListItemText, IconButton } from '@mui/material';
 import { Visibility, VisibilityOff, ContentCopy, Check } from '@mui/icons-material';
-import { useConnection } from '../../contexts/ConnectionContext';
 import { CATEGORY_DISPLAY_INFO } from '../../../lib/words';
 import { PlayerSession } from '../../../lib/player-session';
 // Detectar Safari
@@ -531,15 +530,10 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     }
   }, [playerId, code]);
 
-  const { setConnectionStatus, setRetryCount } = useConnection();
-  const lastStateRef = useRef<string | null>(null);
-
-  // Reemplazo de Polling por Pusher
   useEffect(() => {
     if (!playerId || !process.env.NEXT_PUBLIC_PUSHER_KEY) return;
 
     console.log('[Pusher] Initializing connection...');
-    setConnectionStatus('connecting');
 
     const PusherClient = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY, {
       cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
@@ -556,15 +550,12 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
 
     channel.bind('pusher:subscription_succeeded', () => {
       console.log(`[Pusher] Successfully subscribed to channel ${channelName}`);
-      setConnectionStatus('connected');
-      setRetryCount(0);
       // Realizar una actualización inicial al conectar para asegurar sincronización
       refresh();
     });
 
     channel.bind('pusher:subscription_error', (status: number) => {
       console.error(`[Pusher] Subscription failed with status ${status}`);
-      setConnectionStatus('error');
       // Si el error es de autorización, podría ser un problema de sesión
       if (status === 403) {
         console.error('[Pusher] Auth error, session might be invalid. Redirecting...');
@@ -599,16 +590,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
 
     channel.bind('game-update', handleGameUpdate);
 
-    // Manejo de la conexión general
-    PusherClient.connection.bind('connected', () => {
-      console.log('[Pusher] Connection established');
-      setConnectionStatus('connected');
-    });
-
     PusherClient.connection.bind('error', (err: any) => {
       console.error('[Pusher] Connection error:', err);
-      setConnectionStatus('error');
-      setRetryCount(prev => prev + 1);
     });
 
     return () => {
@@ -620,7 +603,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
       }
       PusherClient.disconnect();
     };
-  }, [code, playerId, refresh, setConnectionStatus, setRetryCount]);
+  }, [code, playerId, refresh]);
 
   // Detectar nueva ronda e iniciar animación
   useEffect(() => {

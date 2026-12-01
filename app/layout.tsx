@@ -1,7 +1,6 @@
 import './globals.css';
 import type { ReactNode } from 'react';
 import HeaderNav from './components/HeaderNav';
-import { ConnectionProvider } from './contexts/ConnectionContext';
 import { Analytics } from '@vercel/analytics/react';
 
 export const metadata = {
@@ -68,12 +67,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         />
       </head>
       <body style={{fontFamily:'system-ui, -apple-system, Segoe UI, Roboto, sans-serif', backgroundColor:'#fbe9e7', margin:0, minHeight:'100vh'}}>
-        <ConnectionProvider>
-          <header style={{padding:'0.75rem 1rem',borderBottom:'1px solid #ddd',background:'#ffccbc', display:'flex', alignItems:'center', justifyContent:'space-between'}}>
-            <HeaderNav />
-          </header>
-          <main style={{maxWidth:840,margin:'0 auto',padding:'0 1rem'}}>{children}</main>
-        </ConnectionProvider>
+        <header style={{padding:'0.75rem 1rem',borderBottom:'1px solid #ddd',background:'#ffccbc', display:'flex', alignItems:'center', justifyContent:'space-between'}}>
+          <HeaderNav />
+        </header>
+        <main style={{maxWidth:840,margin:'0 auto',padding:'0 1rem'}}>{children}</main>
         <Analytics />
       </body>
     </html>
