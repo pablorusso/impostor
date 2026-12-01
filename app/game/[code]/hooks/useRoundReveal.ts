@@ -12,17 +12,15 @@ export function useRoundReveal(roundId: string | undefined) {
   const [countdown, setCountdown] = useState(0);
   const [wordHidden, setWordHidden] = useState(false);
 
-  useEffect(() => {
-    if (roundId && roundId !== lastRoundId) {
-      // A new round id from the server is the event that restarts all per-round UI state.
-      /* eslint-disable react-hooks/set-state-in-effect */
-      setLastRoundId(roundId);
-      setWordRevealing(true);
-      setCountdown(3);
-      setWordHidden(false);
-      /* eslint-enable react-hooks/set-state-in-effect */
-    }
-  }, [roundId, lastRoundId]);
+  // A new round id from the server is the event that restarts all per-round UI state. It is
+  // done while rendering, not in an effect: React then discards this render and starts over
+  // with the countdown, so the new word is never on screen before it.
+  if (roundId && roundId !== lastRoundId) {
+    setLastRoundId(roundId);
+    setWordRevealing(true);
+    setCountdown(3);
+    setWordHidden(false);
+  }
 
   useEffect(() => {
     if (countdown > 0) {
