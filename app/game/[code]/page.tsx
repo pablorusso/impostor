@@ -100,7 +100,6 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const [autoJoinAttempted, setAutoJoinAttempted] = useState(false);
   const [autoJoining, setAutoJoining] = useState(false);
   const [initializing, setInitializing] = useState(true);
-  const [wasMyTurnPreviously, setWasMyTurnPreviously] = useState(false);
   const [hasVibratedForWord, setHasVibratedForWord] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
@@ -114,6 +113,11 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const refreshTokenRef = useRef(0);
   const hasInitializedNameRef = useRef(false);
   const impostorNoticeTimeoutRef = useRef<number | null>(null);
+  // Only the turn-change effect reads this, so it is a ref: updating it must not re-render.
+  const wasMyTurnRef = useRef(false);
+  // Delayed retries go through this ref so they run the refresh built for the current
+  // playerId, not the one captured when the retry was scheduled.
+  const refreshRef = useRef<(pIdToUse?: string) => Promise<void>>(async () => {});
 
   const handleCopy = useCallback(() => {
     const url = window.location.origin + window.location.pathname;
@@ -270,8 +274,12 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
 
     const savedName = PlayerSession.getLastPlayerName();
     if (savedName) {
+      // The saved name lives in localStorage, which does not exist while this component
+      // renders on the server, so it can only be applied after mount.
+      /* eslint-disable react-hooks/set-state-in-effect */
       setDefaultName(savedName);
       setName(savedName);
+      /* eslint-enable react-hooks/set-state-in-effect */
     } else if (!playerId) {
       // Sin nombre cargado, volver al home para completarlo
       if (typeof window !== 'undefined') {
@@ -346,7 +354,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
               console.log('[Safari] Session recovered successfully');
               setPlayerId(recoveredId);
               // Reintentar con el ID recuperado
-              setTimeout(() => refresh(), 1000);
+              setTimeout(() => refreshRef.current(), 1000);
               return;
             }
           }
@@ -380,7 +388,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
           setTimeout(() => {
             if (finalPlayerId) {
               console.log('[Refresh] Retrying after invalid data...');
-              refresh();
+              refreshRef.current();
             }
           }, 3000);
         }
@@ -388,7 +396,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
         console.warn(`[Refresh] Server returned status ${res.status}, retrying...`);
         // Reintentar después de un delay
         setTimeout(() => {
-          if (finalPlayerId) refresh();
+          if (finalPlayerId) refreshRef.current();
         }, 3000);
       }
     } catch (error) {
@@ -402,11 +410,15 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
       setTimeout(() => {
         if (finalPlayerId) {
           console.log('[Refresh] Retrying after error...');
-          refresh();
+          refreshRef.current();
         }
       }, 5000);
     }
   }, [playerId, code]);
+
+  useEffect(() => {
+    refreshRef.current = refresh;
+  }, [refresh]);
 
   // Inicializar playerId tras montaje.
   useEffect(() => {
@@ -513,6 +525,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
         setInitializing(false);
       });
     } else {
+      // A player id is already known, so there is no lookup to wait for.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setInitializing(false);
     }
   }, [playerId, code]);
@@ -611,6 +625,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   // Detectar nueva ronda e iniciar animación
   useEffect(() => {
     if (state?.round && state.round.id !== lastRoundId) {
+      // A new round id from the server is the event that restarts all per-round UI state.
+      /* eslint-disable react-hooks/set-state-in-effect */
       setLastRoundId(state.round.id);
       setWordRevealing(true);
       setCountdown(3);
@@ -619,6 +635,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
       setIsSubmitting(false); // Reset submitting state when new round is confirmed
       setSubmittingAction(null);
       setWordHidden(false);
+      /* eslint-enable react-hooks/set-state-in-effect */
 
       // Mostrar controles después de 4.8 segundos
       setTimeout(() => {
@@ -666,8 +683,12 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   // Auto-unirse si hay nombre guardado y no existe playerId aún
   useEffect(() => {
     if (!playerId && name && !initializing && !joining && !autoJoinAttempted) {
+      // Auto-join fires once, when initialization settles; the attempted flag is what
+      // keeps this effect from firing it again.
+      /* eslint-disable react-hooks/set-state-in-effect */
       setAutoJoinAttempted(true);
       setAutoJoining(true);
+      /* eslint-enable react-hooks/set-state-in-effect */
       join();
     }
   }, [playerId, name, initializing, joining, autoJoinAttempted, join]);
@@ -677,15 +698,15 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     // Solo activar si hay una ronda activa y el estado está completo
     if (state?.round && state.isMyTurn !== undefined) {
       // Si ahora es mi turno pero antes no lo era, vibrar
-      if (state.isMyTurn && !wasMyTurnPreviously) {
+      if (state.isMyTurn && !wasMyTurnRef.current) {
         console.log('[Turn] It is now my turn, triggering vibration');
         vibrateOnTurn();
       }
 
       // Actualizar el estado anterior
-      setWasMyTurnPreviously(state.isMyTurn);
+      wasMyTurnRef.current = state.isMyTurn;
     }
-  }, [state?.isMyTurn, state?.round, wasMyTurnPreviously, vibrateOnTurn]);
+  }, [state?.isMyTurn, state?.round, vibrateOnTurn]);
 
   // Contador regresivo para revelado
   useEffect(() => {
@@ -971,6 +992,9 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     if (wordIsVisible && !hasVibratedForWord) {
       console.log('[Vibration] Word visible, triggering feedback');
       vibrateOnTurn();
+      // Records that feedback already fired for this word, so later renders with the
+      // word still visible stay silent.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setHasVibratedForWord(true);
     }
   }, [isRoundActive, wordVisible, wordRevealing, countdown, hasVibratedForWord, vibrateOnTurn]);

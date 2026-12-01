@@ -32,7 +32,10 @@ export default function NewGamePage() {
 
   useEffect(() => {
     const savedName = PlayerSession.getLastPlayerName() || '';
-    setHostName(savedName);    
+    // The saved name lives in localStorage, which does not exist while this component
+    // renders on the server, so it can only be applied after mount.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setHostName(savedName);
   }, []);
   
   useEffect(() => {
