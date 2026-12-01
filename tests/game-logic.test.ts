@@ -8,6 +8,7 @@ function makeGame(overrides: Partial<Game> = {}): Game {
   const players = ['a', 'b', 'c', 'd', 'e'].map((id) => ({ id, name: id.toUpperCase() }));
   return {
     code: 'TEST1',
+    createdAt: 0,
     hostId: 'a',
     players,
     words: ['uno', 'dos', 'tres', 'cuatro', 'cinco'],

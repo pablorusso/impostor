@@ -15,6 +15,8 @@ export interface Round {
 /** The game as stored on the server. It holds secrets, so it is never sent to a client as is. */
 export interface Game {
   code: string;
+  /** Milliseconds since the epoch. Orders the public list, newest first. */
+  createdAt: number;
   hostId: string;
   players: Player[];
   /** Shuffled deck: rounds draw from it in order, so a word comes back only after all the others. */

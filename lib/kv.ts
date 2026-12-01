@@ -31,6 +31,7 @@ export interface KvStore {
   expire(keys: string[], ttlSeconds: number): Promise<void>;
   setAdd(key: string, member: string): Promise<void>;
   setRemove(key: string, members: string[]): Promise<void>;
+  /** The members of a set, in no particular order: it can differ between two reads. */
   setMembers(key: string): Promise<string[]>;
   /** Adds one to a counter that expires `ttlSeconds` after its first increment. */
   increment(key: string, ttlSeconds: number): Promise<number>;
@@ -114,7 +115,12 @@ const memoryStore: KvStore = {
   },
   async setMembers(key) {
     const entry = liveEntry(key);
-    return entry && entry.value instanceof Set ? Array.from(entry.value) : [];
+    if (!entry || !(entry.value instanceof Set)) return [];
+    // A set has no order, and some Redis providers start each read at a different member.
+    // Doing the same here makes code that relies on the order fail in development and tests.
+    const members = Array.from(entry.value);
+    const start = Math.floor(Math.random() * members.length);
+    return [...members.slice(start), ...members.slice(0, start)];
   },
   async increment(key, ttlSeconds) {
     const entry = liveEntry(key);

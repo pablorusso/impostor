@@ -14,6 +14,8 @@ npm test         # Run the tests in tests/ (node:test through tsx)
 
 The tests cover `lib/`: the game rules, authorization, concurrent updates, sessions and input validation. They run against the in-memory store and need no services. There are no UI tests.
 
+The in-memory store answers instantly, which hides problems that only show with network latency or with a provider's quirks (Upstash, for one, returns the members of a set in a different order on each read). After changing `lib/game-store.ts` or `lib/kv.ts`, also run the suite against a real Redis: set `REDIS_URL` in the environment and add `--test-force-exit`. The games it creates stay in that Redis until they expire.
+
 ## Environment Variables
 
 For local development, create a `.env.local` file with:
@@ -102,7 +104,7 @@ Errors are `{ ok: false, reason, error }`: `reason` is a stable identifier, `err
 - **Words**: drawn in order from a shuffled deck, so a word repeats only after all the others.
 - **Turn order**: Randomized at the first round, rotated each round (first player moves to end).
 - **Host transfer**: When host leaves, host role transfers automatically to the next player.
-- **Public games**: Listed publicly until a round starts. Only the host can kick in a public game.
+- **Public games**: Listed publicly until a round starts, newest first. Only the host can kick in a public game.
 
 ### UI
 

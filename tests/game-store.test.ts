@@ -4,7 +4,9 @@ import * as store from '../lib/game-store';
 import { getStore } from '../lib/kv';
 
 // These run against the in-process store, which has the same compare-and-set semantics as
-// Redis, so the interleavings exercised here are the ones production sees.
+// Redis but answers instantly. Network latency changes how concurrent requests interleave, so
+// the concurrency tests are worth running against a real Redis too (REDIS_URL in the
+// environment, plus --test-force-exit). Games created there are left to expire.
 
 let sequence = 0;
 const uniqueId = (label: string) => `${label}-${++sequence}`;
@@ -262,6 +264,20 @@ test('the public list shows open lobbies and forgets started or vanished games',
   assert.ok(!codes.includes(privateGame.code));
   assert.ok(!(await getStore().setMembers('public_games')).includes(vanished.code));
   assert.equal((await store.listPublicGames()).find((g) => g.code === lobby.code)?.host, 'Host');
+});
+
+test('the public list is newest first, and the same on every read', async () => {
+  const codes: string[] = [];
+  for (let i = 0; i < 7; i++) {
+    codes.push((await setupGame({ isPublic: true, players: 1 })).code);
+    // Creation times have millisecond resolution; this keeps two games from sharing one.
+    await new Promise((resolve) => setTimeout(resolve, 2));
+  }
+  const newestFive = codes.slice(-5).reverse();
+
+  for (let read = 0; read < 3; read++) {
+    assert.deepEqual((await store.listPublicGames()).map((g) => g.code), newestFive);
+  }
 });
 
 test('a stale player-to-game record is cleaned up when read', async () => {

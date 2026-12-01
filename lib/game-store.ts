@@ -17,7 +17,11 @@ import { Game, Player, PlayerState } from './types';
 /** Games, and the player-to-game index, expire after this long without activity. */
 const GAME_TTL_SECONDS = 60 * 60;
 const PUBLIC_GAMES_LIMIT = 5;
-const UPDATE_ATTEMPTS = 10;
+const CODE_ATTEMPTS = 10;
+// A write that loses the race means another request's write went through, so a request needs
+// at most one attempt per request racing it. The largest race is a full room opening the
+// invite link at once; the margin covers the host acting in the meantime.
+const UPDATE_ATTEMPTS = MAX_PLAYERS + 10;
 
 const gameKey = (code: string) => `game:${code}`;
 const playerGameKey = (playerId: string) => `player_game:${playerId}`;
@@ -74,9 +78,10 @@ async function updateGame<T = unknown>(
     const next = deleteGame ? null : JSON.stringify(game);
     if (await store.compareAndSet(key, stored, next, GAME_TTL_SECONDS)) return result;
 
-    // Another request won the race. Waiting a random moment, longer on each attempt, spreads
-    // the losers out so they do not all collide again on the retry.
-    await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20 * (attempt + 1)));
+    // Another request won the race. Waiting a random moment spreads the losers out so they do
+    // not all collide again on the retry. The wait grows over the first attempts and then
+    // stays put, so a request that needs many attempts is not left waiting for seconds.
+    await new Promise((resolve) => setTimeout(resolve, 5 + Math.random() * 20 * Math.min(attempt + 1, 5)));
   }
 
   return fail('busy');
@@ -119,6 +124,7 @@ export async function createGame(options: NewGameOptions): Promise<Result<{ code
 
   const game: Game = {
     code: '',
+    createdAt: Date.now(),
     hostId: options.hostId,
     players,
     words: buildDeck(options.categories, options.customWords),
@@ -134,7 +140,7 @@ export async function createGame(options: NewGameOptions): Promise<Result<{ code
   };
 
   // The code is claimed by the write itself, so two games can never end up sharing one.
-  for (let attempt = 0; attempt < UPDATE_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt++) {
     game.code = generateGameCode();
     if (!(await store.setIfAbsent(gameKey(game.code), JSON.stringify(game), GAME_TTL_SECONDS))) continue;
 
@@ -334,19 +340,22 @@ export async function listPublicGames(): Promise<Array<{ code: string; host: str
   const codes = await store.setMembers(PUBLIC_GAMES_KEY);
   const stored = await store.getMany(codes.map(gameKey));
 
-  const open: Array<{ code: string; host: string }> = [];
+  const open: Game[] = [];
   const stale: string[] = [];
   stored.forEach((value, index) => {
     const game = value === null ? null : (JSON.parse(value) as Game);
-    if (!game || game.currentRound) {
-      stale.push(codes[index]);
-      return;
-    }
-    const host = game.players.find((p) => p.id === game.hostId);
-    open.push({ code: game.code, host: host?.name ?? 'Host' });
+    if (!game || game.currentRound) stale.push(codes[index]);
+    else open.push(game);
   });
 
   // Games that expired on their own never got the chance to take themselves off the list.
   await store.setRemove(PUBLIC_GAMES_KEY, stale);
-  return open.slice(0, PUBLIC_GAMES_LIMIT);
+
+  // A set has no order, and a store may hand its members back differently on every read.
+  // Sorting here keeps the list still between two polls and puts the newest lobbies first.
+  open.sort((a, b) => b.createdAt - a.createdAt || a.code.localeCompare(b.code));
+  return open.slice(0, PUBLIC_GAMES_LIMIT).map((game) => ({
+    code: game.code,
+    host: game.players.find((p) => p.id === game.hostId)?.name ?? 'Host',
+  }));
 }
