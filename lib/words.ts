@@ -64,29 +64,30 @@ export const WORD_CATEGORIES = {
   ]
 };
 
-export const DEFAULT_WORDS = [
-  ...WORD_CATEGORIES.animales.slice(0, 10),
-  ...WORD_CATEGORIES.comidas.slice(0, 10),
-  ...WORD_CATEGORIES.lugares.slice(0, 6),
-  ...WORD_CATEGORIES.deportes.slice(0, 6),
-  ...WORD_CATEGORIES.tecnologia.slice(0, 6),
-  ...WORD_CATEGORIES.musica.slice(0, 6),
-  ...WORD_CATEGORIES.objetos.slice(0, 10),
-  ...WORD_CATEGORIES.otros.slice(0, 5)
-];
+export type CategoryKey = keyof typeof WORD_CATEGORIES;
 
-// Función para encontrar la categoría de una palabra
-export function findWordCategory(word: string): string {
+/** Category shown for words the host typed in. */
+export const CUSTOM_CATEGORY = 'personalizada';
+
+export function isCategoryKey(value: string): value is CategoryKey {
+  return Object.prototype.hasOwnProperty.call(WORD_CATEGORIES, value);
+}
+
+/**
+ * The category to show for a word. Some words belong to several categories ("pollo" is both
+ * an animal and a food), so the search is limited to the ones the host picked: the label can
+ * then never be a category that is not part of the game.
+ */
+export function findWordCategory(word: string, categories: readonly string[]): string {
   const normalizedWord = word.toLowerCase().trim();
-  
-  for (const [category, words] of Object.entries(WORD_CATEGORIES)) {
-    if (words.some(w => w.toLowerCase() === normalizedWord)) {
+
+  for (const category of categories) {
+    if (isCategoryKey(category) && WORD_CATEGORIES[category].includes(normalizedWord)) {
       return category;
     }
   }
-  
-  // Si no se encuentra en ninguna categoría predefinida, devolver 'personalizada'
-  return 'personalizada';
+
+  return CUSTOM_CATEGORY;
 }
 
 // Información de las categorías para mostrar al usuario

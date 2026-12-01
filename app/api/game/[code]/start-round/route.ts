@@ -1,11 +1,11 @@
-import { startRound } from '../../../../../lib/redis-store';
+import { failureResponse, json, playerRoute } from '../../../../../lib/api';
 import { emit } from '../../../../../lib/events';
+import { startRound } from '../../../../../lib/game-store';
 
-export async function POST(_: Request, { params }: { params: Promise<{ code: string }> }) {
-  const { code } = await params;
-  const ok = await startRound(code);
-  if (ok) {
-    emit(code, 'round-start');
-  }
-  return new Response(JSON.stringify({ ok }), { status: ok ? 200 : 400 });
-}
+export const POST = playerRoute(async ({ code, playerId }) => {
+  const result = await startRound(code, playerId);
+  if (!result.ok) return failureResponse(result.error);
+
+  await emit(code, 'round-start');
+  return json({ ok: true });
+});

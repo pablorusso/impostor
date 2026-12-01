@@ -1,23 +1,29 @@
-import { NextRequest } from 'next/server';
-import { joinGame } from '../../../../../lib/redis-store';
+import { badRequest, errorResponse, failureResponse, gameNotFound, json, leavePreviousGame, readBody, route } from '../../../../../lib/api';
 import { emit } from '../../../../../lib/events';
+import { getPlayerGameCode, joinGame } from '../../../../../lib/game-store';
+import { isRateLimited } from '../../../../../lib/rate-limit';
+import { attachSession, ensureSession } from '../../../../../lib/session';
+import { parseCode, parseName } from '../../../../../lib/validation';
 
-export async function POST(req: NextRequest, { params }: { params: Promise<{ code: string }> }) {
-  const { code } = await params;
-  const body = await req.text();
-  let data: any = {};
-  try { data = body ? JSON.parse(body) : {}; } catch {}
-  
-  const name: string = (data.name || '').trim();
-  const playerId: string = data.playerId || '';
-  
-  if (!name) return new Response(JSON.stringify({ error: 'Nombre requerido' }), { status: 400 });
-  if (!playerId) return new Response(JSON.stringify({ error: 'PlayerID requerido' }), { status: 400 });
-  
-  const result = await joinGame(playerId, code, name);
-  if (!result) return new Response(JSON.stringify({ error: 'Partida no existe' }), { status: 404 });
-  
-  // Emitir evento de join (sin perspectiva de jugador específica)
-  emit(code, 'player-join', { playerId: result.playerId });
-  return new Response(JSON.stringify(result), { status: 200 });
-}
+export const POST = route<{ code: string }>(async (req, params) => {
+  // A whole table joins from the same network within a minute, so the limit leaves room for that.
+  if (await isRateLimited(req, 'join', 60, 60)) {
+    return errorResponse(429, 'rate_limited', 'Demasiados intentos, espera un momento');
+  }
+
+  const code = parseCode(params.code);
+  if (!code) return gameNotFound();
+
+  const name = parseName((await readBody(req)).name);
+  if (!name) return badRequest('Nombre inválido');
+
+  const session = ensureSession(req);
+  const previousCode = await getPlayerGameCode(session.playerId);
+
+  const result = await joinGame(code, session.playerId, name);
+  if (!result.ok) return failureResponse(result.error);
+
+  await leavePreviousGame(session.playerId, previousCode, code);
+  await emit(code, 'player-join', { playerId: session.playerId });
+  return attachSession(json({ ok: true, playerId: session.playerId }), session);
+});

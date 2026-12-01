@@ -1,36 +1,26 @@
-
-import { NextRequest, NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
+import { route } from '../../../../lib/api';
+import { isPlayerInGame } from '../../../../lib/game-store';
 import { pusher } from '../../../../lib/pusher';
-import { isPlayerInGame } from '../../../../lib/redis-store';
+import { getSessionPlayerId } from '../../../../lib/session';
 
-export async function POST(req: NextRequest) {
-  const playerId = req.headers.get('x-player-id');
-  if (!playerId) {
-    return new Response('Forbidden', { status: 403 });
+const forbidden = () => new Response('Forbidden', { status: 403 });
+
+// Pusher calls this before letting a browser listen to a game's private channel. Only the
+// session of a player in that game gets through.
+export const POST = route(async (req) => {
+  const playerId = getSessionPlayerId(req);
+  if (!playerId) return forbidden();
+
+  const form = await req.formData().catch(() => null);
+  const socketId = form?.get('socket_id');
+  const channel = form?.get('channel_name');
+  if (typeof socketId !== 'string' || typeof channel !== 'string') {
+    return new Response('Bad request', { status: 400 });
   }
 
-  const data = await req.formData();
-  const socketId = data.get('socket_id') as string;
-  const channel = data.get('channel_name') as string;
+  const code = /^private-game-([A-Z0-9]{5})$/.exec(channel)?.[1];
+  if (!code || !(await isPlayerInGame(code, playerId))) return forbidden();
 
-  // El canal debe ser privado y seguir el formato 'private-game-<code>'
-  const gameCodeMatch = channel.match(/^private-game-(.*)$/);
-  if (!gameCodeMatch) {
-    return new Response('Invalid channel name', { status: 400 });
-  }
-  const gameCode = gameCodeMatch[1];
-
-  try {
-    const { inGame, currentGameCode } = await isPlayerInGame(playerId, gameCode);
-
-    if (!inGame || currentGameCode !== gameCode) {
-      return new Response('Forbidden', { status: 403 });
-    }
-
-    const authResponse = pusher.authorizeChannel(socketId, channel);
-    return NextResponse.json(authResponse);
-  } catch (error) {
-    console.error('[Pusher Auth] Error:', error);
-    return new Response('Internal Server Error', { status: 500 });
-  }
-}
+  return NextResponse.json(pusher.authorizeChannel(socketId, channel));
+});

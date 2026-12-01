@@ -1,85 +1,20 @@
 "use client";
-import Link from 'next/link';
-import { Suspense, useEffect, useState } from 'react';
-import Pusher from 'pusher-js';
+import { useEffect, useState } from 'react';
 import { Box, Button, Card, Typography, TextField, Stack, Link as MuiLink } from '@mui/material';
 import { PlayerSession } from '../lib/player-session';
+import { useActiveGame } from './hooks/useActiveGame';
 
 export default function HomePage() {
-  const [checking, setChecking] = useState(true);
-  const [activeGame, setActiveGame] = useState<{ code: string; playerId: string } | null>(null);
+  const { checking, activeGameCode } = useActiveGame();
   const [publicGames, setPublicGames] = useState<Array<{ code: string; host: string }>>([]);
   const [playerName, setPlayerName] = useState('');
 
   useEffect(() => {
-    // Check if player has an active game on page load
-    const checkActiveGame = async () => {
-      try {
-        const playerId = PlayerSession.getPlayerId();
-        const res = await fetch(`/api/player/${playerId}/status`);
-        
-        if (res.ok) {
-          const status = await res.json();
-          if (status.inGame && status.currentGameCode) {
-            // Store active game info instead of auto-redirecting
-            setActiveGame({
-              code: status.currentGameCode,
-              playerId: playerId
-            });
-          }
-        }
-      } catch (error) {
-        console.error('Error checking active game:', error);
-      } finally {
-        setChecking(false);
-      }
-    };
-    
     const lastName = PlayerSession.getLastPlayerName();
     // The saved name lives in localStorage, which does not exist while this component
     // renders on the server, so it can only be applied after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (lastName) setPlayerName(lastName);
-    checkActiveGame();
-  }, []);
-  
-  // Poll status to catch changes from other tabs/windows
-  useEffect(() => {
-    let cancelled = false;
-    const refreshStatus = async () => {
-      try {
-        const playerId = PlayerSession.getPlayerId();
-        if (!playerId) {
-          if (!cancelled) setActiveGame(null);
-          return;
-        }
-        const res = await fetch(`/api/player/${playerId}/status`);
-        if (!res.ok) {
-          if (!cancelled) setActiveGame(null);
-          return;
-        }
-        const status = await res.json();
-        if (status.inGame && status.currentGameCode) {
-          if (!cancelled) setActiveGame({ code: status.currentGameCode, playerId });
-        } else if (!cancelled) {
-          setActiveGame(null);
-        }
-      } catch (err) {
-        if (!cancelled) setActiveGame(null);
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') refreshStatus();
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    const id = setInterval(refreshStatus, 5000);
-
-    return () => {
-      cancelled = true;
-      document.removeEventListener('visibilitychange', handleVisibility);
-      clearInterval(id);
-    };
   }, []);
 
   // Public games polling
@@ -102,50 +37,6 @@ export default function HomePage() {
       clearInterval(id);
     };
   }, []);
-  
-  useEffect(() => {
-    if (!activeGame || !process.env.NEXT_PUBLIC_PUSHER_KEY) return;
-    const { code, playerId } = activeGame;
-    const pusher = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY, {
-      cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
-      authEndpoint: `/api/pusher/auth`,
-      auth: {
-        headers: { 'x-player-id': playerId },
-      },
-    });
-
-    const channelName = `private-game-${code.toUpperCase()}`;
-    const channel = pusher.subscribe(channelName);
-
-    const handleSubscriptionError = (status: number) => {
-      if (status === 403) {
-        console.warn('[Pusher] Auth 403 on home banner, clearing activeGame');
-        setActiveGame(null);
-      }
-    };
-
-    const handlePlayerLeave = (data: any) => {
-      if (data?.playerId && data.playerId === playerId) {
-        setActiveGame(null);
-      }
-    };
-
-    const handleGameClose = () => {
-      setActiveGame(null);
-    };
-
-    channel.bind('player-leave', handlePlayerLeave);
-    channel.bind('game-close', handleGameClose);
-    channel.bind('pusher:subscription_error', handleSubscriptionError);
-
-    return () => {
-      channel.unbind('player-leave', handlePlayerLeave);
-      channel.unbind('game-close', handleGameClose);
-      channel.unbind('pusher:subscription_error', handleSubscriptionError);
-      pusher.unsubscribe(channelName);
-      pusher.disconnect();
-    };
-  }, [activeGame]);
 
   // Show loading while checking for active games
   if (checking) {
@@ -169,11 +60,7 @@ export default function HomePage() {
     <Box sx={{ bgcolor: '#fbe9e7', p: { xs: 1, sm: 2 }, pb: 3, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       <Stack spacing={2} sx={{ width: '100%', maxWidth: { xs: '100%', sm: 440 }, mx: 'auto' }}>
         {/* Continue active game option */}
-        {activeGame && (
-          <Suspense>
-            <ContinueGame gameCode={activeGame.code} playerId={activeGame.playerId} />
-          </Suspense>
-        )}
+        {activeGameCode && <ContinueGame gameCode={activeGameCode} />}
         
         <Card sx={{ maxWidth: 520, p: 3, boxShadow: 4, textAlign: 'center', bgcolor: '#ffccbc' }}>
           <Typography variant="h3" sx={{ fontWeight: 700, color: '#e64a19', mb: 1 }}>
@@ -197,9 +84,6 @@ export default function HomePage() {
                 const val = e.target.value.slice(0, 30);
                 setPlayerName(val);
                 PlayerSession.savePlayerName(val);
-                if (val.trim()) {
-                  sessionStorage.setItem('playerName', val.trim());
-                }
               }}
               inputProps={{ maxLength: 30 }}
               variant="outlined"
@@ -215,7 +99,7 @@ export default function HomePage() {
               🎲 Partidas
             </Typography>
             <Box sx={{ maxWidth: 520, bgcolor: '#ffccbc', mt: 2, mb: 3 }}>
-              <CreateNewGameButton activeGame={activeGame} />
+              <CreateNewGameButton hasActiveGame={!!activeGameCode} />
             </Box>
           </Box>
           <Box sx={{ maxWidth: 520, bgcolor: '#ffccbc', mt: 3 }}>
@@ -223,11 +107,9 @@ export default function HomePage() {
               🌐 Existente
             </Typography>
             <Stack spacing={1.5}>
-              <Suspense>
-                <JoinExisting activeGame={activeGame} playerName={playerName} />
-              </Suspense>
+              <JoinExisting playerName={playerName} />
               {publicGames
-                .filter((g) => !activeGame || g.code !== activeGame.code)
+                .filter((g) => g.code !== activeGameCode)
                 .map((g) => (
                 <Box key={g.code} sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', bgcolor: '#f5f5f5', p: 1.2, borderRadius: 2 }}>
                   <Box sx={{ textAlign: 'left' }}>
@@ -249,7 +131,7 @@ export default function HomePage() {
   );
 }
 
-function ContinueGame({ gameCode, playerId }: { gameCode: string; playerId: string }) {
+function ContinueGame({ gameCode }: { gameCode: string }) {
   return (
     <Card sx={{ maxWidth: 520, mb: 2, p: 3, boxShadow: 4, textAlign: 'center', bgcolor: '#e8f5e8', border: '2px solid #4caf50' }}>
       <Typography variant="h5" sx={{ fontWeight: 600, color: '#2e7d32', mb: 1 }}>
@@ -264,7 +146,6 @@ function ContinueGame({ gameCode, playerId }: { gameCode: string; playerId: stri
         size="large" 
         sx={{ fontSize: 18, px: 4, py: 1.5, borderRadius: 3, fontWeight: 600 }}
         onClick={() => {
-          // Navigate directly without pid parameter to avoid redirect
           window.location.href = `/game/${gameCode}`;
         }}
       >
@@ -274,17 +155,17 @@ function ContinueGame({ gameCode, playerId }: { gameCode: string; playerId: stri
   );
 }
 
-function CreateNewGameButton({ activeGame }: { activeGame: { code: string; playerId: string } | null }) {
+function CreateNewGameButton({ hasActiveGame }: { hasActiveGame: boolean }) {
   const handleCreateNew = () => {
     window.location.href = '/new';
   };
 
   return (
-    <Button 
-      variant={activeGame ? 'outlined' : 'contained'} 
-      color="primary" 
-      size="large" 
-      sx={{ fontSize: activeGame ? 18 : 20, px: 4, py: 1.5, borderRadius: 3, width: '100%', bgcolor: activeGame ? undefined : '#1e88e5' }}
+    <Button
+      variant={hasActiveGame ? 'outlined' : 'contained'}
+      color="primary"
+      size="large"
+      sx={{ fontSize: hasActiveGame ? 18 : 20, px: 4, py: 1.5, borderRadius: 3, width: '100%', bgcolor: hasActiveGame ? undefined : '#1e88e5' }}
       onClick={handleCreateNew}
     >
       🎮 Nueva partida
@@ -292,7 +173,7 @@ function CreateNewGameButton({ activeGame }: { activeGame: { code: string; playe
   );
 }
 
-function JoinExisting({ activeGame, playerName }: { activeGame: { code: string; playerId: string } | null; playerName: string }) {
+function JoinExisting({ playerName }: { playerName: string }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
@@ -325,27 +206,16 @@ function JoinExisting({ activeGame, playerName }: { activeGame: { code: string; 
     }
 
     try {
-      const playerId = PlayerSession.getPlayerId();
       PlayerSession.savePlayerName(nameToUse);
-      sessionStorage.setItem('playerId', playerId);
-      sessionStorage.setItem('playerName', nameToUse);
 
-      // If user has an active game and it's different, leave it first
-      if (activeGame && activeGame.code !== code) {
-        await fetch(`/api/game/${activeGame.code}/leave`, {
-          method: 'POST',
-          body: JSON.stringify({ playerId: activeGame.playerId })
-        });
-      }
-
-      // Join directly
+      // Joining takes the player out of any other game they were in; the server does it.
       const res = await fetch(`/api/game/${code}/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId, name: nameToUse })
+        body: JSON.stringify({ name: nameToUse })
       });
       if (!res.ok) {
-        const data = await res.json();
+        const data = await res.json().catch(() => ({}));
         throw new Error(data.error || 'No se pudo unir a la partida');
       }
 

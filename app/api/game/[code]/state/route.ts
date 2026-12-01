@@ -1,14 +1,16 @@
-import { NextRequest } from 'next/server';
-import { getState } from '../../../../../lib/redis-store';
+import { gameNotFound, json, route } from '../../../../../lib/api';
+import { getState } from '../../../../../lib/game-store';
+import { getSessionPlayerId } from '../../../../../lib/session';
+import { parseCode } from '../../../../../lib/validation';
 
 export const dynamic = 'force-dynamic';
-export const revalidate = 0;
 
-export async function GET(req: NextRequest, { params }: { params: Promise<{ code: string }> }) {
-  const { code } = await params;
-  const pid = req.nextUrl.searchParams.get('pid') || undefined;
-  const state = await getState(code, pid || undefined);
-  const headers = { 'Cache-Control': 'no-store' };
-  if (!state) return new Response(JSON.stringify({ error: 'No existe' }), { status: 404, headers });
-  return new Response(JSON.stringify(state), { status: 200, headers });
-}
+// Anyone holding the code may look at the lobby: that is how the join screen knows the game
+// exists. The word and the category only go to the session of a player in the game.
+export const GET = route<{ code: string }>(async (req, params) => {
+  const code = parseCode(params.code);
+  if (!code) return gameNotFound();
+
+  const state = await getState(code, getSessionPlayerId(req) ?? undefined);
+  return state ? json(state) : gameNotFound();
+});
