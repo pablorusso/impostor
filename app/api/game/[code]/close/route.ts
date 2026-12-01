@@ -1,9 +1,11 @@
-import { closeGame } from '../../../../../lib/redis-store';
+import { failureResponse, json, playerRoute } from '../../../../../lib/api';
 import { emit } from '../../../../../lib/events';
+import { closeGame } from '../../../../../lib/game-store';
 
-export async function POST(_: Request, { params }: { params: Promise<{ code: string }> }) {
-  const { code } = await params;
-  const ok = await closeGame(code);
-  if (ok) emit(code, 'game-close');
-  return new Response(JSON.stringify({ ok }), { status: ok ? 200 : 404 });
-}
+export const POST = playerRoute(async ({ code, playerId }) => {
+  const result = await closeGame(code, playerId);
+  if (!result.ok) return failureResponse(result.error);
+
+  await emit(code, 'game-close');
+  return json({ ok: true });
+});

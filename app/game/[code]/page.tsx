@@ -6,86 +6,16 @@ import { Box, Button, Card, Typography, TextField, Chip, Stack, Divider, List, L
 import { Visibility, VisibilityOff, ContentCopy, Check } from '@mui/icons-material';
 import { CATEGORY_DISPLAY_INFO } from '../../../lib/words';
 import { PlayerSession } from '../../../lib/player-session';
-// Detectar Safari
-function isSafari(): boolean {
-  if (typeof window === 'undefined') return false;
-  const ua = window.navigator.userAgent;
-  return /Safari/.test(ua) && !/Chrome/.test(ua) && !/Chromium/.test(ua);
-}
 
 function isIOSDevice(): boolean {
   if (typeof navigator === 'undefined') return false;
   return /iPad|iPhone|iPod/.test(navigator.userAgent);
 }
 
-// Leer playerId sólo en cliente tras el montaje para evitar discrepancias SSR/CSR y errores de hidratación.
-function readPlayerIdClient(): string | undefined {
-  const pidParam = new URLSearchParams(window.location.search).get('pid');
-  const stored = sessionStorage.getItem('playerId');
-  return pidParam || stored || undefined;
-}
-
-// Función para detectar si perdimos la sesión del juego
-function detectSessionLoss(data: any, playerId: string): boolean {
-  if (!data || !data.game || !data.player) {
-    console.warn('[Session] Missing game or player data');
-    return true;
-  }
-
-  // Verificar que nuestro player ID existe en la lista de jugadores
-  const playerExists = data.game.players.some((p: any) => p.id === playerId);
-  if (!playerExists) {
-    console.warn('[Session] Player ID not found in game players');
-    return true;
-  }
-
-  return false;
-}
-
-// Función de recuperación automática para Safari
-async function safariRecovery(code: string, currentPlayerId: string): Promise<string | null> {
-  if (!isSafari()) return null;
-
-  try {
-    console.log('[Safari] Attempting session recovery');
-
-    // Intentar obtener información del juego sin playerId
-    const gameRes = await fetch(`/api/game/${code}/state`, {
-      cache: 'no-store',
-      headers: {
-        'Cache-Control': 'no-cache',
-        'Pragma': 'no-cache'
-      }
-    });
-
-    if (!gameRes.ok) return null;
-
-    const gameData = await gameRes.json();
-    if (!gameData || !gameData.game) return null;
-
-    // Buscar si hay un jugador con el mismo nombre que tenemos guardado
-    const savedName = sessionStorage.getItem('playerName');
-    if (!savedName) return null;
-
-    const existingPlayer = gameData.game.players.find((p: any) =>
-      p.name.toLowerCase() === savedName.toLowerCase()
-    );
-
-    if (existingPlayer) {
-      console.log('[Safari] Found existing player, recovering session');
-      sessionStorage.setItem('playerId', existingPlayer.id);
-      return existingPlayer.id;
-    }
-
-  } catch (error) {
-    console.warn('[Safari] Recovery failed:', error);
-  }
-
-  return null;
-}
-
 export default function GameLobby({ params }: { params: Promise<{ code: string }> }) {
   const code = use(params).code.toUpperCase();
+  // This player's id as the other players see it. It is set once the server confirms the
+  // browser's session belongs to the game, so "has a playerId" means "is in the game".
   const [playerId, setPlayerId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
   const [state, setState] = useState<PlayerState | null>(null);
@@ -95,10 +25,10 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const [countdown, setCountdown] = useState(0);
   const [lastRoundId, setLastRoundId] = useState<string | null>(null);
   const [showControls, setShowControls] = useState(false);
-  const [defaultName, setDefaultName] = useState('');
-  const [autoJoinAttempted, setAutoJoinAttempted] = useState(false);
-  const [autoJoining, setAutoJoining] = useState(false);
   const [initializing, setInitializing] = useState(true);
+  const [gameMissing, setGameMissing] = useState(false);
+  // Set when the player opens this game while still being in another one.
+  const [otherGameCode, setOtherGameCode] = useState<string | null>(null);
   const [hasVibratedForWord, setHasVibratedForWord] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<string | null>(null);
@@ -110,13 +40,11 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const isSubmittingRef = useRef(false);
   const refreshAbortControllerRef = useRef<AbortController | null>(null);
   const refreshTokenRef = useRef(0);
-  const hasInitializedNameRef = useRef(false);
   const impostorNoticeTimeoutRef = useRef<number | null>(null);
   // Only the turn-change effect reads this, so it is a ref: updating it must not re-render.
   const wasMyTurnRef = useRef(false);
-  // Delayed retries go through this ref so they run the refresh built for the current
-  // playerId, not the one captured when the retry was scheduled.
-  const refreshRef = useRef<(pIdToUse?: string) => Promise<void>>(async () => {});
+  // Delayed retries go through this ref because a callback cannot refer to itself.
+  const refreshRef = useRef<() => Promise<void>>(async () => {});
 
   const handleCopy = useCallback(() => {
     const url = window.location.origin + window.location.pathname;
@@ -266,306 +194,168 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     };
   }, []);
 
-  // Inicializar nombre por defecto una sola vez al montar
-  useEffect(() => {
-    if (hasInitializedNameRef.current) return;
-    hasInitializedNameRef.current = true;
-
-    const savedName = PlayerSession.getLastPlayerName();
-    if (savedName) {
-      // The saved name lives in localStorage, which does not exist while this component
-      // renders on the server, so it can only be applied after mount.
-      /* eslint-disable react-hooks/set-state-in-effect */
-      setDefaultName(savedName);
-      setName(savedName);
-      /* eslint-enable react-hooks/set-state-in-effect */
-    } else if (!playerId) {
-      // Sin nombre cargado, volver al home para completarlo
-      if (typeof window !== 'undefined') {
-        window.location.href = '/';
-      }
-    }
-  }, [playerId]);
-
-  const refresh = useCallback(async (pIdToUse?: string) => {
-    const finalPlayerId = pIdToUse || playerId;
-    if (!finalPlayerId) return;
+  // Fetches this player's view of the game. Only for a player already in the game: finding
+  // out they no longer are sends them home.
+  const refresh = useCallback(async () => {
     const refreshToken = ++refreshTokenRef.current;
 
     try {
-      // Abort previous request if exists
+      // A newer request makes the one in flight pointless.
       if (refreshAbortControllerRef.current) {
         refreshAbortControllerRef.current.abort();
       }
 
       const controller = new AbortController();
       refreshAbortControllerRef.current = controller;
-
-      // Timeout más conservador para Vercel con headers específicos
       const timeoutId = setTimeout(() => controller.abort(), 10000);
 
-      console.log(`[Refresh] Fetching state for player: ${finalPlayerId}`);
-
-      const res = await fetch(`/api/game/${code}/state?pid=${finalPlayerId}&_t=${Date.now()}`, {
+      const res = await fetch(`/api/game/${code}/state`, {
         signal: controller.signal,
-        cache: 'no-store', // Evitar cache en Vercel
-        headers: {
-          'Cache-Control': 'no-cache',
-          'Pragma': 'no-cache'
-        }
+        cache: 'no-store'
       });
 
       clearTimeout(timeoutId);
-      // If we are here, the request finished. Clear the ref if it's still us.
       if (refreshAbortControllerRef.current === controller) {
         refreshAbortControllerRef.current = null;
       }
 
       if (res.status === 404) {
-        console.log('[Refresh] Game not found (404), redirecting to home');
-        // Sala cerrada o no existe: limpiar completamente y redirigir
-        sessionStorage.clear();
-        setState(null);
-        setPlayerId(undefined);
-        setName('');
-        if (typeof window !== 'undefined') {
-          window.location.href = '/';
-        }
+        // The host closed the game, or it expired.
+        window.location.href = '/';
         return;
       }
 
-      if (res.ok) {
-        const data = await res.json();
-        console.log('[Refresh] Received data:', {
-          hasGame: !!data?.game,
-          hasPlayer: !!data?.player,
-          playerName: data?.player?.name
-        });
-
-        // Detectar pérdida de sesión
-        if (detectSessionLoss(data, finalPlayerId)) {
-          console.warn('[Refresh] Session loss detected');
-
-          // Intentar recuperación automática para Safari
-          if (isSafari()) {
-            const recoveredId = await safariRecovery(code, finalPlayerId);
-            if (recoveredId) {
-              console.log('[Safari] Session recovered successfully');
-              setPlayerId(recoveredId);
-              // Reintentar con el ID recuperado
-              setTimeout(() => refreshRef.current(), 1000);
-              return;
-            }
-          }
-
-          // Si no se puede recuperar, limpiar y redirigir
-          console.log('[Refresh] Cannot recover session, redirecting to home');
-          sessionStorage.clear();
-          setState(null);
-          setPlayerId(undefined);
-          // Solo limpiar nombre si ya estaba conectado
-          if (finalPlayerId) {
-            setName('');
-          }
-          if (typeof window !== 'undefined') {
-            window.location.href = '/';
-          }
-          return;
-        }
-
-        // Verificar integridad completa de los datos
-        if (data && data.game && data.player && data.player.name) {
-          // Guardar nombre del jugador para posible recuperación
-          sessionStorage.setItem('playerName', data.player.name);
-          if (refreshToken !== refreshTokenRef.current) {
-            return;
-          }
-          setState(data);
-        } else {
-          console.warn('[Refresh] Incomplete data received, structure check failed');
-          // Intentar una vez más después de un delay
-          setTimeout(() => {
-            if (finalPlayerId) {
-              console.log('[Refresh] Retrying after invalid data...');
-              refreshRef.current();
-            }
-          }, 3000);
-        }
-      } else {
+      if (!res.ok) {
+        // Anything else is a server hiccup: the game is still there, so try again.
         console.warn(`[Refresh] Server returned status ${res.status}, retrying...`);
-        // Reintentar después de un delay
-        setTimeout(() => {
-          if (finalPlayerId) refreshRef.current();
-        }, 3000);
+        setTimeout(() => refreshRef.current(), 3000);
+        return;
       }
+
+      const data: PlayerState = await res.json();
+      // An action taken while this request was in flight has already updated the screen.
+      if (refreshToken !== refreshTokenRef.current) return;
+
+      if (!data.player) {
+        // The game exists but this player is not in it any more: kicked, or left from
+        // another tab.
+        window.location.href = '/';
+        return;
+      }
+
+      setPlayerId(data.player.id);
+      setState(data);
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
-        console.log('[Refresh] Request aborted/cancelled (new request started or timeout)');
-        return; // Do not retry aborted requests
-      } else {
-        console.warn('[Refresh] Network error:', error);
-      }
-      // Reintentar después de un delay más largo
-      setTimeout(() => {
-        if (finalPlayerId) {
-          console.log('[Refresh] Retrying after error...');
-          refreshRef.current();
-        }
-      }, 5000);
+      if (error instanceof Error && error.name === 'AbortError') return;
+      console.warn('[Refresh] Network error:', error);
+      setTimeout(() => refreshRef.current(), 5000);
     }
-  }, [playerId, code]);
+  }, [code]);
 
   useEffect(() => {
     refreshRef.current = refresh;
   }, [refresh]);
 
-  // Inicializar playerId tras montaje.
-  useEffect(() => {
-    if (playerId === undefined) {
-      // Check URL parameter first, then fall back to persistent system
-      const urlPid = readPlayerIdClient();
-      const pid = urlPid || PlayerSession.getPlayerId();
-
-      // Check if player has an active game first
-      const checkActiveGame = async () => {
-        try {
-          const res = await fetch(`/api/player/${pid}/status`);
-          if (res.ok) {
-            const status = await res.json();
-            if (status.inGame && status.currentGameCode) {
-              // If player has an active game but it's not this one, redirect
-              if (status.currentGameCode !== code) {
-                window.location.href = `/game/${status.currentGameCode}?pid=${pid}`;
-                return;
-              }
-              // If it's this game, try to auto-join
-              setPlayerId(pid);
-              return;
-            }
-          }
-        } catch (error) {
-          console.error('Error checking player status:', error);
-        }
-
-        // Continue with normal validation if no active game
-        try {
-          const res = await fetch(`/api/game/${code}/state?pid=${pid}`);
-          if (res.ok) {
-            const data = await res.json();
-            // Verificar que el jugador tenga nombre y esté correctamente registrado
-            if (data && data.player && data.player.name && !detectSessionLoss(data, pid)) {
-              sessionStorage.setItem('playerId', pid);
-              sessionStorage.setItem('playerName', data.player.name);
-              setPlayerId(pid);
-            } else {
-              console.warn('[Init] Session validation failed, attempting recovery');
-
-              // Intentar recuperación para Safari
-              if (isSafari()) {
-                const recoveredId = await safariRecovery(code, pid);
-                if (recoveredId) {
-                  console.log('[Init] Safari recovery successful');
-                  sessionStorage.setItem('playerId', recoveredId);
-                  setPlayerId(recoveredId);
-                  return;
-                }
-              }
-
-              // Si no se puede recuperar, limpiar sesión y dejar que auto-join actúe si hay nombre
-              console.log('[Init] Cannot recover, clearing session and retrying auto-join if name exists');
-              sessionStorage.clear();
-              setPlayerId(undefined);
-              setAutoJoinAttempted(false);
-              setAutoJoining(false);
-            }
-          } else {
-            console.warn('[Init] Invalid playerId, attempting recovery');
-
-            // Intentar recuperación para Safari
-            if (isSafari()) {
-              const recoveredId = await safariRecovery(code, pid);
-              if (recoveredId) {
-                console.log('[Init] Safari recovery successful');
-                sessionStorage.setItem('playerId', recoveredId);
-                setPlayerId(recoveredId);
-                return;
-              }
-            }
-
-            // Si no se puede recuperar, limpiar session y permitir auto-join
-            sessionStorage.clear();
-            setPlayerId(undefined);
-            setAutoJoinAttempted(false);
-            setAutoJoining(false);
-          }
-        } catch (error) {
-          console.warn('[Init] Network error, attempting recovery');
-
-          // Intentar recuperación para Safari
-          if (isSafari()) {
-            const recoveredId = await safariRecovery(code, pid);
-            if (recoveredId) {
-              console.log('[Init] Safari recovery successful');
-              sessionStorage.setItem('playerId', recoveredId);
-              setPlayerId(recoveredId);
-              return;
-            }
-          }
-
-          // En caso de error de red, limpiar session y reintentar auto-join si hay nombre
-          sessionStorage.clear();
-          setPlayerId(undefined);
-          setAutoJoinAttempted(false);
-          setAutoJoining(false);
-        }
-      };
-
-      checkActiveGame().finally(() => {
-        setInitializing(false);
+  const join = useCallback(async (nameToUse: string) => {
+    setJoining(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/game/${code}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: nameToUse })
       });
-    } else {
-      // A player id is already known, so there is no lookup to wait for.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setInitializing(false);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.playerId) throw new Error(data.error || 'No se pudo unir');
+
+      PlayerSession.savePlayerName(nameToUse);
+      setPlayerId(data.playerId);
+      await refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No se pudo unir');
+    } finally {
+      setJoining(false);
     }
-  }, [playerId, code]);
+  }, [code, refresh]);
+
+  // Decides what a visitor to this URL sees: the game they are already in, a prompt to
+  // switch games, an automatic join with their saved name, or the form asking for a name.
+  useEffect(() => {
+    let cancelled = false;
+
+    const init = async () => {
+      try {
+        const res = await fetch(`/api/game/${code}/state`, { cache: 'no-store' });
+        if (cancelled) return;
+        if (res.status === 404) {
+          setGameMissing(true);
+          return;
+        }
+        if (!res.ok) throw new Error(`State request failed with status ${res.status}`);
+
+        const data: PlayerState = await res.json();
+        if (cancelled) return;
+
+        const savedName = PlayerSession.getLastPlayerName()?.trim() ?? '';
+        setName(savedName);
+
+        if (data.player) {
+          setPlayerId(data.player.id);
+          setState(data);
+          return;
+        }
+
+        const statusRes = await fetch('/api/player/status', { cache: 'no-store' });
+        const status = statusRes.ok ? await statusRes.json() : null;
+        if (cancelled) return;
+        if (status?.inGame && status.currentGameCode !== code) {
+          // Joining here would pull them out of the other game, so they get to choose.
+          setOtherGameCode(status.currentGameCode);
+          return;
+        }
+
+        if (savedName) await join(savedName);
+      } catch (error) {
+        console.warn('[Init] Could not load the game:', error);
+        if (!cancelled) setError('No se pudo cargar la partida. Revisa tu conexión e intenta de nuevo.');
+      } finally {
+        if (!cancelled) setInitializing(false);
+      }
+    };
+
+    init();
+    return () => {
+      cancelled = true;
+    };
+  }, [code, join]);
 
   useEffect(() => {
     if (!playerId || !process.env.NEXT_PUBLIC_PUSHER_KEY) return;
 
-    console.log('[Pusher] Initializing connection...');
-
+    // The auth endpoint identifies the player by the session cookie, which the browser
+    // sends on its own with a same-origin request.
     const PusherClient = new Pusher(process.env.NEXT_PUBLIC_PUSHER_KEY, {
       cluster: process.env.NEXT_PUBLIC_PUSHER_CLUSTER!,
       authEndpoint: `/api/pusher/auth`,
-      auth: {
-        headers: {
-          'x-player-id': playerId,
-        },
-      },
     });
 
-    const channelName = `private-game-${code.toUpperCase()}`;
+    const channelName = `private-game-${code}`;
     const channel = PusherClient.subscribe(channelName);
 
     channel.bind('pusher:subscription_succeeded', () => {
-      console.log(`[Pusher] Successfully subscribed to channel ${channelName}`);
-      // Realizar una actualización inicial al conectar para asegurar sincronización
+      // Events sent while the socket was down are not replayed, so every (re)subscription
+      // starts from the server's current state.
       refresh();
     });
 
     channel.bind('pusher:subscription_error', (status: number) => {
       console.error(`[Pusher] Subscription failed with status ${status}`);
-      // Si el error es de autorización, podría ser un problema de sesión
-      if (status === 403) {
-        console.error('[Pusher] Auth error, session might be invalid. Redirecting...');
-        sessionStorage.clear();
-        window.location.href = '/';
-      }
+      // A refused subscription usually means the player is no longer in the game; the
+      // refresh finds out and acts on it.
+      refresh();
     });
 
     const handleGameUpdate = (data: any) => {
-      console.log('[Pusher] Received "game-update" event:', data);
       if (data?.type === 'impostor-found') {
         const allFound = data?.allFound === true;
         setImpostorNotice({
@@ -582,9 +372,8 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
           impostorNoticeTimeoutRef.current = null;
         }, 4000);
       }
-      // En lugar de actualizar el estado directamente con el payload,
-      // refrescamos desde el servidor para obtener la vista de estado
-      // personalizada y segura para este jugador.
+      // The event only says that something changed. What this player may see comes from
+      // the server.
       refresh();
     };
 
@@ -595,7 +384,6 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     });
 
     return () => {
-      console.log('[Pusher] Disconnecting...');
       channel.unbind('game-update', handleGameUpdate);
       if (impostorNoticeTimeoutRef.current) {
         window.clearTimeout(impostorNoticeTimeoutRef.current);
@@ -626,55 +414,6 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
       }, 1000);
     }
   }, [state?.round, lastRoundId]);
-
-  const join = useCallback(async () => {
-    setJoining(true); setError(null);
-    try {
-      const currentPlayerId = PlayerSession.getPlayerId();
-
-      // Save player name for future sessions
-      PlayerSession.savePlayerName(name);
-
-      const res = await fetch(`/api/game/${code}/join`, {
-        method: 'POST',
-        body: JSON.stringify({
-          playerId: currentPlayerId,
-          name
-        })
-      });
-      if (!res.ok) throw new Error('No se pudo unir');
-      const data = await res.json();
-
-      // Verificar que la respuesta tenga los datos esperados
-      if (data && data.playerId) {
-        sessionStorage.setItem('playerId', data.playerId);
-        sessionStorage.setItem('playerName', name);
-        setPlayerId(data.playerId);
-        setName('');
-        await refresh(data.playerId);
-      } else {
-        throw new Error('Respuesta inválida del servidor');
-      }
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setJoining(false);
-      setAutoJoining(false);
-    }
-  }, [code, name, refresh]);
-
-  // Auto-unirse si hay nombre guardado y no existe playerId aún
-  useEffect(() => {
-    if (!playerId && name && !initializing && !joining && !autoJoinAttempted) {
-      // Auto-join fires once, when initialization settles; the attempted flag is what
-      // keeps this effect from firing it again.
-      /* eslint-disable react-hooks/set-state-in-effect */
-      setAutoJoinAttempted(true);
-      setAutoJoining(true);
-      /* eslint-enable react-hooks/set-state-in-effect */
-      join();
-    }
-  }, [playerId, name, initializing, joining, autoJoinAttempted, join]);
 
   // Detectar cambio de turno y vibrar en móviles
   useEffect(() => {
@@ -789,11 +528,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     });
 
     try {
-      const res = await fetch(`/api/game/${code}/next-turn`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId })
-      });
+      const res = await fetch(`/api/game/${code}/next-turn`, { method: 'POST' });
       if (!res.ok) {
         console.warn('[Optimistic] Next turn failed on server, reverting state.');
         setState(originalState); // Revert to pre-optimistic state on failure
@@ -815,11 +550,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     setIsSubmitting(true);
     setSubmittingAction('impostor-found');
     try {
-      const res = await fetch(`/api/game/${code}/impostor-found`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ playerId })
-      });
+      const res = await fetch(`/api/game/${code}/impostor-found`, { method: 'POST' });
       if (!res.ok) {
         console.warn('Failed to report impostor found');
         refresh();
@@ -842,8 +573,6 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
         const errorData = await res.json();
         throw new Error(errorData.error || 'No se pudo cerrar la partida');
       }
-      // Solo limpiar sesión y redirigir cuando el servidor confirma
-      sessionStorage.clear();
       window.location.href = '/';
     } catch (error) {
       console.error('Failed to close game:', error);
@@ -858,17 +587,9 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
     setSubmittingAction('leave');
 
     try {
-      const res = await fetch(`/api/game/${code}/leave`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ playerId })
-      });
+      const res = await fetch(`/api/game/${code}/leave`, { method: 'POST' });
 
       if (res.ok) {
-        // Only clear session and redirect on success
-        sessionStorage.clear();
         window.location.href = '/';
       } else {
         const errorData = await res.json();
@@ -928,10 +649,7 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          playerId,
-          targetPlayerId
-        })
+        body: JSON.stringify({ targetPlayerId })
       });
 
       if (!res.ok) {
@@ -960,16 +678,13 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
   const categoryInfo = categoryVisible ? CATEGORY_DISPLAY_INFO[categoryVisible as keyof typeof CATEGORY_DISPLAY_INFO] : null;
   const showLobby = !!(playerId && state && !isRoundActive);
   const showActiveRound = !!(playerId && state && isRoundActive);
-  const showJoinForm = !playerId && !joining && !autoJoining;
+  const showJoinForm = !playerId && !otherGameCode;
   const showRecoveringState = !!(playerId && !state && !initializing);
-  const allowAllKick = state?.game?.allowAllKick !== false;
-  const rawImpostorMin = Number(state?.game?.impostorCountMin);
-  const rawImpostorMax = Number(state?.game?.impostorCountMax);
-  const safeImpostorMin = Number.isFinite(rawImpostorMin) ? Math.max(1, Math.floor(rawImpostorMin)) : 1;
-  const safeImpostorMax = Number.isFinite(rawImpostorMax) ? Math.max(1, Math.floor(rawImpostorMax)) : safeImpostorMin;
-  const maxImpostors = Math.max(safeImpostorMin, safeImpostorMax);
-  const minPlayersToStart = maxImpostors + 2;
-  const showImpostorButton = safeImpostorMin !== safeImpostorMax;
+  const allowAllKick = !!state?.game.allowAllKick;
+  const minPlayersToStart = (state?.game.impostorCountMax ?? 1) + 2;
+  // With a fixed number of impostors everyone knows how many are left; the button only
+  // matters when the game draws the number from a range.
+  const showImpostorButton = !!state && state.game.impostorCountMin !== state.game.impostorCountMax;
   useEffect(() => {
     const wordIsVisible = isRoundActive && !wordRevealing && countdown === 0 && !!wordVisible;
     if (wordIsVisible && !hasVibratedForWord) {
@@ -994,6 +709,24 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
           <Typography variant="body1" sx={{ color: '#1976d2' }}>
             ⏳ Cargando...
           </Typography>
+        </Card>
+      </Box>
+    );
+  }
+
+  if (gameMissing) {
+    return (
+      <Box sx={{ minHeight: '100vh', bgcolor: '#fbe9e7', p: 2, pt: 8, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-start' }}>
+        <Card sx={{ p: 4, textAlign: 'center', bgcolor: '#ffccbc' }}>
+          <Typography variant="h5" sx={{ color: '#e64a19', mb: 2 }}>
+            🎪 Partida {code}
+          </Typography>
+          <Typography variant="body1" sx={{ mb: 2 }}>
+            Esta partida no existe o ya terminó.
+          </Typography>
+          <Button variant="contained" color="primary" size="large" sx={{ borderRadius: 3 }} onClick={() => { window.location.href = '/'; }}>
+            🏠 Ir al inicio
+          </Button>
         </Card>
       </Box>
     );
@@ -1035,18 +768,48 @@ export default function GameLobby({ params }: { params: Promise<{ code: string }
                 inputProps={{ maxLength: 30 }}
                 size="medium"
                 sx={{ flex: 1 }}
-                onKeyPress={(e) => {
-                  if (e.key === 'Enter' && name && !joining) {
-                    join();
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && name.trim() && !joining) {
+                    join(name.trim());
                   }
                 }}
               />
-              <Button variant="contained" color="primary" size="large" sx={{ fontSize: 18, px: 3, py: 1.2, borderRadius: 3 }} disabled={!name || joining} onClick={join}>
+              <Button variant="contained" color="primary" size="large" sx={{ fontSize: 18, px: 3, py: 1.2, borderRadius: 3 }} disabled={!name.trim() || joining} onClick={() => join(name.trim())}>
                 {joining ? '⏳ Uniendo...' : '✅ Unirse'}
               </Button>
             </Stack>
             {error && <Typography color="error" sx={{ fontSize: 16 }}>{error}</Typography>}
           </Box>
+        </Card>
+      )}
+
+      {otherGameCode && !playerId && (
+        <Card sx={{ maxWidth: 430, width: '100%', mb: 2, p: { xs: 2, sm: 3 }, boxShadow: 4, textAlign: 'center', bgcolor: '#ffccbc' }}>
+          <Typography variant="h6" sx={{ color: '#1976d2', mb: 1 }}>
+            Ya estás en la partida {otherGameCode}
+          </Typography>
+          <Typography sx={{ mb: 2 }}>
+            Si te unes a esta, sales de la otra.
+          </Typography>
+          <Stack spacing={1.5}>
+            <Button variant="contained" color="success" size="large" sx={{ borderRadius: 3 }} onClick={() => { window.location.href = `/game/${otherGameCode}`; }}>
+              🚀 Volver a {otherGameCode}
+            </Button>
+            <Button
+              variant="outlined"
+              color="primary"
+              size="large"
+              sx={{ borderRadius: 3 }}
+              disabled={joining}
+              onClick={() => {
+                // Without a saved name, clearing this shows the form that asks for one.
+                setOtherGameCode(null);
+                if (name) join(name);
+              }}
+            >
+              Unirme a {code}
+            </Button>
+          </Stack>
         </Card>
       )}
 

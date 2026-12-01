@@ -1,4 +1,3 @@
-
 import { pusher } from './pusher';
 
 export type GameEventType =
@@ -15,34 +14,29 @@ export interface GameEvent {
   code: string;
   timestamp: number;
   playerId?: string;
-  roundId?: string;
   allFound?: boolean;
 }
 
 /**
- * Emits an event to a game channel using Pusher.
- * This notifies all subscribed clients that the game state has changed.
+ * Tells everyone in a game that its state changed. The event carries no game data: each
+ * client answers it by fetching its own view of the state.
  *
- * @param code The game code, used to identify the Pusher channel.
- * @param type The type of event, sent as part of the payload.
- * @param extra Additional data to include in the event payload.
+ * Callers must await this before responding. A serverless function can be frozen as soon as
+ * its response is sent, and an event still in flight at that point may never be delivered.
+ * A failed delivery is logged and swallowed: the change itself is already saved, and clients
+ * also re-fetch on their own.
  */
-export async function emit(code: string, type: GameEventType, extra?: Partial<Omit<GameEvent, 'code' | 'type' | 'timestamp'>>): Promise<void> {
-  const channelName = `private-game-${code.toUpperCase()}`;
-  const eventName = 'game-update';
-
-  const payload = {
-    type,
-    code,
-    timestamp: Date.now(),
-    ...extra,
-  };
+export async function emit(
+  code: string,
+  type: GameEventType,
+  extra?: Pick<GameEvent, 'playerId' | 'allFound'>
+): Promise<void> {
+  const channelName = `private-game-${code}`;
+  const payload: GameEvent = { type, code, timestamp: Date.now(), ...extra };
 
   try {
-    await pusher.trigger(channelName, eventName, payload);
-    console.log(`[Pusher] Emitted event '${eventName}' on channel '${channelName}' for type '${type}'`);
+    await pusher.trigger(channelName, 'game-update', payload);
   } catch (error) {
-    console.error(`[Pusher] Error emitting event on channel '${channelName}':`, error);
+    console.error(`[pusher] could not emit '${type}' on '${channelName}':`, error);
   }
 }
-

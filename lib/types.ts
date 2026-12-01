@@ -6,36 +6,66 @@ export interface Player {
 export interface Round {
   id: string;
   impostorIds: string[];
-  impostorId?: string; // legacy single-impostor rounds
-  foundImpostorCount?: number;
+  foundImpostorCount: number;
   word: string;
   category: string;
   startedAt: number;
-  endedAt?: number;
 }
 
+/** The game as stored on the server. It holds secrets, so it is never sent to a client as is. */
 export interface Game {
   code: string;
   hostId: string;
   players: Player[];
+  /** Shuffled deck: rounds draw from it in order, so a word comes back only after all the others. */
   words: string[];
-  impostorCountMin?: number;
-  impostorCountMax?: number;
-  shareCategories?: boolean; // Nueva opción: compartir categorías con el impostor
-  allowAllKick?: boolean; // Nueva opción: todos pueden expulsar
-  isPublic?: boolean; // Sala pública listable
+  /** Position in `words` of the next word to draw. */
+  wordIndex: number;
+  /** Built-in categories the host picked; a drawn word is labelled with one of these. */
+  categories: string[];
+  impostorCountMin: number;
+  impostorCountMax: number;
+  shareCategories: boolean;
+  allowAllKick: boolean;
+  isPublic: boolean;
   currentRound?: Round;
-  turnOrder?: string[]; // Array of player IDs in turn order
-  currentTurnIndex?: number; // Index into turnOrder
+  turnOrder?: string[];
+  currentTurnIndex?: number;
+}
+
+/** The part of a game every participant may see. */
+export interface GameView {
+  code: string;
+  hostId: string;
+  players: Player[];
+  impostorCountMin: number;
+  impostorCountMax: number;
+  shareCategories: boolean;
+  allowAllKick: boolean;
+  isPublic: boolean;
+  turnOrder?: string[];
+  currentTurnIndex?: number;
+}
+
+/**
+ * The part of a round every participant may see. The number of impostors is left out on
+ * purpose: when the game uses a range, how many are left is part of what players deduce.
+ */
+export interface RoundView {
+  id: string;
+  startedAt: number;
+  foundImpostorCount: number;
 }
 
 export interface PlayerState {
   isHost: boolean;
-  game: Game;
+  game: GameView;
+  /** The viewer, when they belong to the game. */
   player?: Player;
-  round?: Round;
-  wordForPlayer?: string | null; // null -> impostor, string -> palabra, undefined -> no iniciada
-  categoryForPlayer?: string; // Categoría visible para todos los jugadores
-  currentTurnPlayer?: Player; // Who's currently playing
-  isMyTurn?: boolean; // Is it this player's turn?
+  round?: RoundView;
+  /** null: the viewer is an impostor. string: the word. undefined: no round, or not a member. */
+  wordForPlayer?: string | null;
+  categoryForPlayer?: string;
+  currentTurnPlayer?: Player;
+  isMyTurn?: boolean;
 }

@@ -1,44 +1,44 @@
-import { NextRequest } from 'next/server';
-import { createGame } from '../../../lib/redis-store';
+import { badRequest, errorResponse, failureResponse, json, leavePreviousGame, readBody, route } from '../../../lib/api';
+import { createGame, getPlayerGameCode } from '../../../lib/game-store';
+import { isRateLimited } from '../../../lib/rate-limit';
+import { attachSession, ensureSession } from '../../../lib/session';
+import { parseCategories, parseCustomWords, parseImpostorRange, parseName } from '../../../lib/validation';
 
-export async function POST(req: NextRequest) {
-  const body = await req.text();
-  let data: any = {};
-  try { data = body ? JSON.parse(body) : {}; } catch {}
-  
-  const hostPlayerId: string = data.hostPlayerId || '';
-  const hostName: string = (data.hostName || '').trim();
-  const words: string[] | undefined = Array.isArray(data.words) ? data.words : undefined;
-  const shareCategories: boolean = !!data.shareCategories;
-  const allowAllKick: boolean = data.allowAllKick !== false; // default true
-  const isPublic: boolean = !!data.isPublic;
-  const rawImpostorMin = Number(data.impostorCountMin);
-  const rawImpostorMax = Number(data.impostorCountMax);
-  const impostorCountMin = Number.isFinite(rawImpostorMin) ? Math.floor(rawImpostorMin) : 1;
-  const impostorCountMax = Number.isFinite(rawImpostorMax) ? Math.floor(rawImpostorMax) : impostorCountMin;
+export const POST = route(async (req) => {
+  if (await isRateLimited(req, 'create', 10, 60)) {
+    return errorResponse(429, 'rate_limited', 'Demasiadas partidas creadas, espera un momento');
+  }
 
-  if (!hostName) {
-    return new Response(JSON.stringify({ error: 'Host requerido' }), { status: 400 });
+  const body = await readBody(req);
+  const hostName = parseName(body.hostName);
+  if (!hostName) return badRequest('Nombre inválido');
+
+  const categories = parseCategories(body.categories);
+  const customWords = parseCustomWords(body.words);
+  if (!categories || !customWords) return badRequest('Palabras inválidas');
+  if (categories.length === 0 && customWords.length === 0) {
+    return badRequest('Debe seleccionar al menos una categoría o escribir palabras');
   }
-  if (!hostPlayerId) {
-    return new Response(JSON.stringify({ error: 'PlayerID requerido' }), { status: 400 });
-  }
-  if (impostorCountMin < 1) {
-    return new Response(JSON.stringify({ error: 'Impostores invalidos' }), { status: 400 });
-  }
-  if (impostorCountMax < impostorCountMin) {
-    return new Response(JSON.stringify({ error: 'Impostores invalidos' }), { status: 400 });
-  }
-  
-  const game = await createGame(
-    hostPlayerId,
+
+  const impostors = parseImpostorRange(body.impostorCountMin, body.impostorCountMax);
+  if (!impostors) return badRequest('Impostores inválidos');
+
+  const session = ensureSession(req);
+  const previousCode = await getPlayerGameCode(session.playerId);
+
+  const result = await createGame({
+    hostId: session.playerId,
     hostName,
-    words,
-    shareCategories,
-    allowAllKick,
-    isPublic,
-    impostorCountMin,
-    impostorCountMax
-  );
-  return new Response(JSON.stringify(game), { status: 201 });
-}
+    categories,
+    customWords,
+    shareCategories: body.shareCategories === true,
+    allowAllKick: body.allowAllKick !== false,
+    isPublic: body.isPublic === true,
+    impostorCountMin: impostors.min,
+    impostorCountMax: impostors.max,
+  });
+  if (!result.ok) return failureResponse(result.error);
+
+  await leavePreviousGame(session.playerId, previousCode, result.code);
+  return attachSession(json({ code: result.code }, 201), session);
+});
