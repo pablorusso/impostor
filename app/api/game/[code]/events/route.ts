@@ -4,7 +4,7 @@
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET(request: Request, { params }: { params: { code: string } }) {
+export async function GET() {
   console.log('[Events] SSE endpoint disabled - using robust polling instead');
   const headers = {
     'Content-Type': 'application/json',

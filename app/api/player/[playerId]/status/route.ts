@@ -4,8 +4,8 @@ import { isPlayerInGame } from '../../../../../lib/redis-store';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-export async function GET(req: NextRequest, { params }: { params: { playerId: string } }) {
-  const playerId = params.playerId;
+export async function GET(req: NextRequest, { params }: { params: Promise<{ playerId: string }> }) {
+  const { playerId } = await params;
   const noStoreHeaders = { 'Cache-Control': 'no-store' };
   
   if (!playerId) {

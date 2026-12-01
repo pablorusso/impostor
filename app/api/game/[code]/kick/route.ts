@@ -2,12 +2,12 @@ import { NextRequest } from 'next/server';
 import { leaveGame, getGame } from '../../../../../lib/redis-store';
 import { emit } from '../../../../../lib/events';
 
-export async function POST(req: NextRequest, { params }: { params: { code: string } }) {
+export async function POST(req: NextRequest, { params }: { params: Promise<{ code: string }> }) {
   const body = await req.text();
   let data: any = {};
   try { data = body ? JSON.parse(body) : {}; } catch {}
 
-  const code = params.code?.toUpperCase();
+  const code = (await params).code?.toUpperCase();
   const playerId: string = data.playerId || data.hostPlayerId || '';
   const targetPlayerId: string = data.targetPlayerId || '';
 

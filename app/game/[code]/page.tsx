@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState, useCallback, useRef } from 'react';
+import { use, useEffect, useState, useCallback, useRef } from 'react';
 import Pusher from 'pusher-js';
 import { PlayerState } from '../../../lib/types';
 import { Box, Button, Card, Typography, TextField, Chip, Stack, Divider, List, ListItem, ListItemText, IconButton } from '@mui/material';
@@ -85,8 +85,8 @@ async function safariRecovery(code: string, currentPlayerId: string): Promise<st
   return null;
 }
 
-export default function GameLobby({ params }: { params: { code: string } }) {
-  const code = params.code.toUpperCase();
+export default function GameLobby({ params }: { params: Promise<{ code: string }> }) {
+  const code = use(params).code.toUpperCase();
   const [playerId, setPlayerId] = useState<string | undefined>(undefined);
   const [name, setName] = useState('');
   const [state, setState] = useState<PlayerState | null>(null);
