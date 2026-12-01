@@ -29,7 +29,7 @@ ADD_RANDOM_PLAYERS=true  # Dev only: auto-adds 3 bot players on game creation
 
 ## Architecture
 
-This is a Next.js 14 (App Router) multiplayer party game — an "Impostor" word game where most players share a secret word and one or more impostors try to blend in.
+This is a Next.js 16 (App Router) multiplayer party game — an "Impostor" word game where most players share a secret word and one or more impostors try to blend in.
 
 ### Data Layer (`lib/`)
 
